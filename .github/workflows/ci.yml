@@ -71,9 +71,17 @@ jobs:
   films:
     if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}
+    # A copy without the films' key (a fork) runs the jobs above only.
+    env:
+      HAS_FILMS_KEY: ${{ secrets.TEST_FILMS_KEY != '' }}
     steps:
+      - name: No films key
+        if: env.HAS_FILMS_KEY != 'true'
+        run: echo "::notice::TEST_FILMS_KEY is not set here; the film tests are skipped."
       - uses: actions/checkout@v7
+        if: env.HAS_FILMS_KEY == 'true'
       - name: Test films
+        if: env.HAS_FILMS_KEY == 'true'
         uses: actions/checkout@v7
         with:
           repository: OpenSpartan/libfilmshell-test-films
@@ -81,12 +89,15 @@ jobs:
           persist-credentials: false
           path: test-films
       - name: Toolchain
+        if: env.HAS_FILMS_KEY == 'true'
         run: rustup show
       - name: Test
+        if: env.HAS_FILMS_KEY == 'true'
         run: cargo test --release --all-features
         env:
           FILMSHELL_TEST_FILMS: ${{ github.workspace }}/test-films/films
       - name: Examples on every film
+        if: env.HAS_FILMS_KEY == 'true'
         run: |
           cargo build --release --all-features --examples
           sh .github/examples-on-films.sh test-films/films
