@@ -77,12 +77,39 @@ struct WorldPath {
 /// A player's state at one sample, each value as of its last update.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct SampleState {
-    yaw: Option<f64>,
-    pitch: Option<f64>,
-    z: Option<f64>,
-    speed: Option<f64>,
-    health: Option<f64>,
-    shield: Option<f64>,
+    yaw: Maybe,
+    pitch: Maybe,
+    z: Maybe,
+    speed: Maybe,
+    health: Maybe,
+    shield: Maybe,
+}
+
+/// An `Option<f64>` in 8 bytes, not 16: a film holds one sample state per
+/// player per tick. None is a NaN payload arithmetic never makes (it makes
+/// only quiet NaNs, and none with these bits), so every f64, a NaN too,
+/// comes back as it went in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Maybe(u64);
+
+impl Maybe {
+    const NONE: u64 = 0x7ff4_e4f0_4e4f_4e45;
+
+    fn get(self) -> Option<f64> {
+        (self.0 != Maybe::NONE).then(|| f64::from_bits(self.0))
+    }
+}
+
+impl Default for Maybe {
+    fn default() -> Self {
+        Maybe(Maybe::NONE)
+    }
+}
+
+impl From<Option<f64>> for Maybe {
+    fn from(v: Option<f64>) -> Self {
+        Maybe(v.map_or(Maybe::NONE, f64::to_bits))
+    }
 }
 
 /// A position code in box `bx` in world units: the play space's through the
@@ -216,16 +243,20 @@ fn sample_states(
                         // Engine (cos, sin) to world (-sx sin, sy cos).
                         // A direction turns with the axes, not with the
                         // quantization's scales: world x is engine -y.
-                        yaw: s.aim.map(|(y, _)| (calib.scale_y.signum() * y.cos()).atan2(-calib.scale_x.signum() * y.sin())),
-                        pitch: s.aim.map(|(_, p)| p),
-                        speed: s.speed.filter(|_| !m.in_vehicle).map(|v| v * WORLD_PER_ENGINE),
+                        yaw: s
+                            .aim
+                            .map(|(y, _)| (calib.scale_y.signum() * y.cos()).atan2(-calib.scale_x.signum() * y.sin()))
+                            .into(),
+                        pitch: s.aim.map(|(_, p)| p).into(),
+                        speed: s.speed.filter(|_| !m.in_vehicle).map(|v| v * WORLD_PER_ENGINE).into(),
                         // Seated, the rider's biped sends no position: its
                         // height would be the last one on foot.
                         z: level
                             .filter(|_| calib.source == CalibSource::LevelTable && !m.in_vehicle)
-                            .and_then(|b| s.position.and_then(|(bx, q)| b.world_z(bx, q[2]))),
-                        health,
-                        shield,
+                            .and_then(|b| s.position.and_then(|(bx, q)| b.world_z(bx, q[2])))
+                            .into(),
+                        health: health.into(),
+                        shield: shield.into(),
                     }
                 })
                 .collect();
@@ -916,7 +947,7 @@ pub(crate) fn assemble(chunks: Vec<Vec<u8>>, has_highlights: bool, hints: &Hints
         (calib.is_some() && fire::within_ticks(&ex.frame_ticks, s.frame, frame, SAMPLE_TICKS)).then(|| Position {
             x: s.x,
             y: s.y,
-            z: wp.states.get(i).and_then(|st| st.z),
+            z: wp.states.get(i).and_then(|st| st.z.get()),
         })
     };
     let path_of = |player: i32| paths.iter().position(|p| p.player_index == player);
@@ -1679,12 +1710,12 @@ pub(crate) fn assemble(chunks: Vec<Vec<u8>>, has_highlights: bool, hints: &Hints
     let sample = |p: &MotionPoint, wpos: Option<&WorldPosition>, st: Option<&SampleState>| Sample {
         tick: tick(p.frame),
         raw: [p.raw1, p.raw2],
-        position: wpos.map(|w| Position { x: w.x, y: w.y, z: st.and_then(|s| s.z) }),
-        yaw: st.and_then(|s| s.yaw),
-        pitch: st.and_then(|s| s.pitch),
-        speed: st.and_then(|s| s.speed),
-        health: st.and_then(|s| s.health),
-        shield: st.and_then(|s| s.shield),
+        position: wpos.map(|w| Position { x: w.x, y: w.y, z: st.and_then(|s| s.z.get()) }),
+        yaw: st.and_then(|s| s.yaw.get()),
+        pitch: st.and_then(|s| s.pitch.get()),
+        speed: st.and_then(|s| s.speed.get()),
+        health: st.and_then(|s| s.health.get()),
+        shield: st.and_then(|s| s.shield.get()),
         in_vehicle: p.in_vehicle,
         vehicle: u16::try_from(p.vehicle).ok().map(EntityId),
     };
@@ -1704,7 +1735,7 @@ pub(crate) fn assemble(chunks: Vec<Vec<u8>>, has_highlights: bool, hints: &Hints
             .collect();
         let tracks: Vec<crate::spawns::WorldTrack<'_>> = world
             .iter()
-            .map(|w| crate::spawns::WorldTrack { positions: &w.positions, z: w.states.iter().map(|s| s.z).collect() })
+            .map(|w| crate::spawns::WorldTrack { positions: &w.positions, z: w.states.iter().map(|s| s.z.get()).collect() })
             .collect();
         crate::spawns::explain(&pads, paths, &tracks, &ex.frame_ticks)
             .into_iter()
@@ -2232,6 +2263,16 @@ pub(crate) fn assemble(chunks: Vec<Vec<u8>>, has_highlights: bool, hints: &Hints
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_maybe_gives_back_every_f64_and_none() {
+        for v in [0.0, -0.0, 1.5, -2.25e300, f64::MIN_POSITIVE, f64::INFINITY, f64::NEG_INFINITY, f64::NAN, -f64::NAN] {
+            assert_eq!(Maybe::from(Some(v)).get().map(f64::to_bits), Some(v.to_bits()));
+        }
+        assert_eq!(Maybe::from(None).get(), None);
+        assert_eq!(Maybe::default().get(), None);
+        assert_eq!(std::mem::size_of::<SampleState>(), 48);
+    }
 
     #[test]
     fn medals_fix_the_highlight_clock() {
