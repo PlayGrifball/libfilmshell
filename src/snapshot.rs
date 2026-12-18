@@ -220,6 +220,7 @@ fn slot_follows(c: &[u8], at: i64, index: u32, last: i64) -> bool {
 pub fn walk(c: &[u8], start: usize, end: usize, ctx: &Context) -> Walk {
     let mut w = Walk { entities: Vec::new(), rows: Vec::new(), slots: 0, end: 8 * start as i64 + 1, stopped: None };
     let last = 8 * end as i64 - HEADER_BITS;
+    let mut next_index = 0u32;
     while w.end <= last {
         let at = w.end;
         let id = u32_at(c, at);
@@ -239,6 +240,14 @@ pub fn walk(c: &[u8], start: usize, end: usize, ctx: &Context) -> Walk {
             flags: word >> 28,
             n: u32_at(c, at + 108),
         };
+        // The slots climb in index order. A record that doesn't is the read out
+        // of step (an entity it can't size left it off the table), not a slot:
+        // stop, and `entities` finds the rest by the scan.
+        if e.index < next_index {
+            w.stopped = Some((entity_type, 67));
+            return w;
+        }
+        next_index = e.index + 1;
         if entity_type as usize >= ctx.tables.len() {
             w.stopped = Some((entity_type, 65));
             return w;
@@ -320,5 +329,65 @@ mod tests {
         assert!(!slot_follows(&[0xff; 28], 0, 5, 1000));
         // Past the last slot: the payload's end.
         assert!(slot_follows(&c, 1001, 5, 1000));
+    }
+}
+
+#[cfg(test)]
+mod walk_tests {
+    use super::*;
+
+    /// A bit string built most significant bit first, as the stream reads.
+    #[derive(Default)]
+    struct Bits(Vec<bool>);
+
+    impl Bits {
+        fn put(&mut self, v: u32, width: u32) {
+            self.0.extend((0..width).rev().map(|k| v >> k & 1 == 1));
+        }
+        fn bytes(&self) -> Vec<u8> {
+            let mut out = vec![0u8; self.0.len().div_ceil(8) + 8];
+            for (i, _) in self.0.iter().enumerate().filter(|b| *b.1) {
+                out[i / 8] |= 0x80 >> (i % 8);
+            }
+            out
+        }
+    }
+
+    /// A live slot of a type with no creation data and no state: the header,
+    /// `n` = 0, `m` = 0.
+    fn slot(bits: &mut Bits, generation: u32, index: u32, entity_type: u32) {
+        bits.put(generation << 30 | index, 32);
+        bits.put(entity_type, 32);
+        bits.put(u32::MAX, 32);
+        bits.put(0b0011, 4);
+        bits.put(0, 8);
+        bits.put(0, 32);
+        bits.put(0, 32);
+    }
+
+    fn context() -> Context {
+        Context {
+            tables: (0..8).map(|k| Table::from_rows(&[], k)).collect(),
+            lists: vec![Vec::new(); 8],
+            versions: vec![Vec::new(); 8],
+            params: Params::new([8, 8, 8]),
+        }
+    }
+
+    #[test]
+    fn a_record_whose_index_does_not_climb_is_not_read() {
+        // Real slots 5 and 10, then bytes read out of step that happen to
+        // look like a record of index 9 and a known type: the table's slots
+        // climb in index order, so this is no slot.
+        let mut bits = Bits::default();
+        bits.put(1, 1);
+        slot(&mut bits, 1, 5, 3);
+        slot(&mut bits, 1, 10, 3);
+        slot(&mut bits, 0, 9, 3);
+        let c = bits.bytes();
+        let w = walk(&c, 0, c.len() - 8, &context());
+        let indexes: Vec<u32> = w.entities.iter().map(|e| e.index).collect();
+        assert_eq!(indexes, [5, 10], "the record at index 9 after 10 is out of step");
+        assert!(w.stopped.is_some(), "the walk says it lost its place");
     }
 }

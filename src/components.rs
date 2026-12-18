@@ -2983,7 +2983,16 @@ impl SlotStates {
             }
             true
         });
+        for v in by.values_mut() {
+            v.shrink_to_fit();
+        }
         SlotStates(by, jumps)
+    }
+
+    /// Lets `slot`'s updates go: [`SlotStates::at`] answers None for it
+    /// after.
+    pub fn forget(&mut self, slot: i32) {
+        self.0.remove(&slot);
     }
 
     /// `slot`'s jumps, frames in order.
@@ -3002,6 +3011,16 @@ impl SlotStates {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_forgotten_slot_has_no_state() {
+        let state = State { speed: Some(1.0), ..State::default() };
+        let mut states = SlotStates(HashMap::from([(3, vec![(10, state)]), (4, vec![(10, state)])]), HashMap::new());
+        assert_eq!(states.at(3, 12).and_then(|s| s.speed), Some(1.0));
+        states.forget(3);
+        assert!(states.at(3, 12).is_none());
+        assert_eq!(states.at(4, 12).and_then(|s| s.speed), Some(1.0));
+    }
 
     #[test]
     fn dequantize_matches_the_readers_cases() {
