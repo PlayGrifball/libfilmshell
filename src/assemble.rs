@@ -169,7 +169,7 @@ fn sample_states(
     calib: &Calibration,
     vitals: &Vitals,
 ) -> (Vec<Vec<SampleState>>, Vec<Vec<i64>>) {
-    let slot_states = SlotStates::read(film, params);
+    let mut slot_states = SlotStates::read(film, params);
     let jumps = paths
         .iter()
         .map(|p| {
@@ -184,12 +184,23 @@ fn sample_states(
             out
         })
         .collect();
-    let states = paths
-        .iter()
-        .map(|p| {
-            let (Some(slots), Some(starts)) = (&p.life_slots, &p.life_starts) else { return Vec::new() };
-            let mut life = 0;
-            p.positions
+    // Each slot's updates go once the last path that reads them is done.
+    let mut last_reader: HashMap<i32, usize> = HashMap::new();
+    for (k, p) in paths.iter().enumerate() {
+        if let (Some(slots), Some(_)) = (&p.life_slots, &p.life_starts) {
+            for &slot in slots {
+                last_reader.insert(slot, k);
+            }
+        }
+    }
+    let mut states = Vec::with_capacity(paths.len());
+    for (k, p) in paths.iter().enumerate() {
+        let (Some(slots), Some(starts)) = (&p.life_slots, &p.life_starts) else {
+            states.push(Vec::new());
+            continue;
+        };
+        let mut life = 0;
+        let of_path: Vec<SampleState> = p.positions
                 .iter()
                 .enumerate()
                 .map(|(i, m)| {
@@ -217,9 +228,14 @@ fn sample_states(
                         shield,
                     }
                 })
-                .collect()
-        })
-        .collect();
+                .collect();
+        states.push(of_path);
+        for &slot in slots {
+            if last_reader.get(&slot) == Some(&k) {
+                slot_states.forget(slot);
+            }
+        }
+    }
     (states, jumps)
 }
 
@@ -1672,8 +1688,59 @@ pub(crate) fn assemble(chunks: Vec<Vec<u8>>, has_highlights: bool, hints: &Hints
         in_vehicle: p.in_vehicle,
         vehicle: u16::try_from(p.vehicle).ok().map(EntityId),
     };
+    // Before the lives: the spawn factors read the world positions, which go
+    // as the lives are built.
+    let spawn_factors = if composite && calib.is_some() && hints.usable_pads().next().is_some() {
+        let pads: Vec<crate::spawns::Pad> = hints
+            .usable_pads()
+            .map(|(index, p)| crate::spawns::Pad {
+                index,
+                x: p.position.x,
+                y: p.position.y,
+                z: p.position.z,
+                respawn: p.kind == SpawnKind::Respawn,
+                team: p.team.map(|t| t.0 as i64),
+            })
+            .collect();
+        let tracks: Vec<crate::spawns::WorldTrack<'_>> = world
+            .iter()
+            .map(|w| crate::spawns::WorldTrack { positions: &w.positions, z: w.states.iter().map(|s| s.z).collect() })
+            .collect();
+        crate::spawns::explain(&pads, paths, &tracks, &ex.frame_ticks)
+            .into_iter()
+            .filter_map(|s| {
+                Some(SpawnFactor {
+                    tick: tick(s.frame),
+                    player: pid(s.player)?,
+                    pad: s.pad,
+                    score: s.score,
+                    better: s.better,
+                    same: s.same,
+                    worse: s.worse,
+                    sources: s.counts,
+                })
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    // The film is read for the last time here, so its chunks go before the
+    // lives, the largest part of the model, are built.
+    let engine_read = match &level {
+        Some(lv) if exact && packets => Some(crate::gamestate::read(&film, lv.widths, lv.box_bits, &holders)),
+        _ => None,
+    };
+    let world_read = match params {
+        Some(p) if exact && packets => Some(crate::world::read(&film, p)),
+        _ => None,
+    };
+    let variant_read = crate::variant::read(&film.chunks[0]);
+    let stat_settings_read = crate::variant_stats::read(&film.chunks[0]);
+    #[cfg(not(feature = "raw"))]
+    drop(film);
     let mut lives = Vec::new();
-    for (p, wp) in paths.iter().zip(&world) {
+    // Each path's world positions and states go as its lives are built.
+    for (p, wp) in paths.iter().zip(world) {
         let starts = p.life_starts.clone().unwrap_or_else(|| vec![0]);
         for (k, &a) in starts.iter().enumerate() {
             let b = starts.get(k + 1).copied().unwrap_or(p.positions.len()).min(p.positions.len());
@@ -1983,9 +2050,8 @@ pub(crate) fn assemble(chunks: Vec<Vec<u8>>, has_highlights: bool, hints: &Hints
             .iter()
             .map(|c| MatchClock { tick: tick(c.frame), limit: c.limit, left: c.left, state: c.state })
             .collect(),
-        engine: match &level {
-            Some(lv) if exact && packets => {
-                let g = crate::gamestate::read(&film, lv.widths, lv.box_bits, &holders);
+        engine: match &engine_read {
+            Some(g) => {
                 g.frames
                     .iter()
                     .enumerate()
@@ -2015,8 +2081,8 @@ pub(crate) fn assemble(chunks: Vec<Vec<u8>>, has_highlights: bool, hints: &Hints
         },
     };
 
-    let world_objects = match params {
-        Some(p) if exact && packets => crate::world::read(&film, p)
+    let world_objects = match world_read {
+        Some(read) => read
             .into_iter()
             .map(|o| WorldObject {
                 tag: TagId(o.tag),
@@ -2029,7 +2095,7 @@ pub(crate) fn assemble(chunks: Vec<Vec<u8>>, has_highlights: bool, hints: &Hints
         _ => Vec::new(),
     };
 
-    let variant = crate::variant::read(&film.chunks[0]).map(|v| GameVariant {
+    let variant = variant_read.map(|v| GameVariant {
         name: v.name,
         description: v.description,
         stat_labels: v.stats,
@@ -2057,7 +2123,7 @@ pub(crate) fn assemble(chunks: Vec<Vec<u8>>, has_highlights: bool, hints: &Hints
             .collect(),
         scripts: scripts.iter().cloned().collect(),
         icon: v.icon,
-        stat_settings: crate::variant_stats::read(&film.chunks[0]).map(|d| StatSettings {
+        stat_settings: stat_settings_read.map(|d| StatSettings {
             stats: d
                 .stats
                 .into_iter()
@@ -2116,40 +2182,6 @@ pub(crate) fn assemble(chunks: Vec<Vec<u8>>, has_highlights: bool, hints: &Hints
             })
             .collect()
     });
-    let spawn_factors = if composite && calib.is_some() && hints.usable_pads().next().is_some() {
-        let pads: Vec<crate::spawns::Pad> = hints
-            .usable_pads()
-            .map(|(index, p)| crate::spawns::Pad {
-                index,
-                x: p.position.x,
-                y: p.position.y,
-                z: p.position.z,
-                respawn: p.kind == SpawnKind::Respawn,
-                team: p.team.map(|t| t.0 as i64),
-            })
-            .collect();
-        let tracks: Vec<crate::spawns::WorldTrack<'_>> = world
-            .iter()
-            .map(|w| crate::spawns::WorldTrack { positions: &w.positions, z: w.states.iter().map(|s| s.z).collect() })
-            .collect();
-        crate::spawns::explain(&pads, paths, &tracks, &ex.frame_ticks)
-            .into_iter()
-            .filter_map(|s| {
-                Some(SpawnFactor {
-                    tick: tick(s.frame),
-                    player: pid(s.player)?,
-                    pad: s.pad,
-                    score: s.score,
-                    better: s.better,
-                    same: s.same,
-                    worse: s.worse,
-                    sources: s.counts,
-                })
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
 
     let header = Header {
         build: raw_header.build.clone().unwrap_or_default(),

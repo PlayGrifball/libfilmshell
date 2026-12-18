@@ -209,6 +209,9 @@ impl Film {
             } else {
                 c.data.into_owned()
             };
+            // Inflating grows the buffer by doubling: up to half of it unused, for the whole read.
+            let mut bytes = bytes;
+            bytes.shrink_to_fit();
             total += bytes.len();
             data.push(bytes);
         }
