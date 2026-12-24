@@ -862,7 +862,7 @@ pub(crate) fn assemble(chunks: Vec<Vec<u8>>, has_highlights: bool, hints: &Hints
     // A second walk for the readers that need the paths.
     let mut acts_out = actions::FilmActions::default();
     let mut aim = crate::accuracy::Aim::default();
-    let mut ammo = Vec::new();
+    let mut ammo_log = crate::ammo::Log::default();
     let mut hill_seen = zones::HillScore::default();
     let mut objects_seen = zones::ObjectsSeen::default();
     let koth = zone_input.as_ref().is_some_and(|z| z.0 == zones::Mode::Koth) && exact;
@@ -877,7 +877,7 @@ pub(crate) fn assemble(chunks: Vec<Vec<u8>>, has_highlights: bool, hints: &Hints
         if let Some(p) = walk {
             let mut a = actions::reader(paths, mode.is_pvp(), player_of, &mut acts_out);
             let mut b = crate::accuracy::reader(paths, player_of, &mut aim);
-            let mut c = crate::ammo::reader(paths, &mut ammo);
+            let mut c = crate::ammo::reader(paths, &mut ammo_log);
             let mut d = koth.then(|| zones::hill_score_reader(team_of, &mut hill_seen));
             let mut e = zone_input.as_ref().filter(|_| exact).map(|z| zones::objects_reader(&z.3, &mut objects_seen));
             let mut readers: Vec<&mut Reader<'_>> = vec![&mut a, &mut b, &mut c];
@@ -895,6 +895,8 @@ pub(crate) fn assemble(chunks: Vec<Vec<u8>>, has_highlights: bool, hints: &Hints
         }
     });
     let acts = walk.map(|_| acts_out);
+    let ammo = ammo_log.players(paths.len());
+    drop(ammo_log);
     let world: Vec<WorldPath> = paths
         .iter()
         .zip(world_positions)
