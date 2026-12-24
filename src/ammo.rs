@@ -8,6 +8,13 @@
 //! counts are in the throws' type order: count k is grenade type k + 1.
 //! Equipment is an object of its own; its energy and recharge go to the
 //! player whose biped it is attached to.
+//!
+//! The game can make a second biped for a player whose own lives on, and delete
+//! it within a second or two: in a Grifball match (build 6.10026.19225.0) 52 of
+//! them, each with the default Assault Rifle in its first slot. What it carries
+//! is not what the player holds, and the player's own biped, unchanged, sends
+//! nothing to correct it: a player is read from one biped at a time, the next
+//! only once that one is dead or deleted.
 
 use crate::components::{Fields, Parent};
 use crate::payload::{OpKind, Payload, BIPED};
@@ -85,6 +92,8 @@ pub fn reader<'a>(paths: &'a [PlayerPath], out: &'a mut Vec<PlayerAmmo>) -> impl
     let mut last_equipment = HashMap::new();
     let mut last_weapon = HashMap::new();
     let mut last_held = HashMap::new();
+    // Each player's own biped, and whether it is dead.
+    let mut own: HashMap<usize, (i32, bool)> = HashMap::new();
     move |frame, _, p| {
         let frame = frame as i64;
         for op in &p.ops {
@@ -93,6 +102,9 @@ pub fn reader<'a>(paths: &'a [PlayerPath], out: &'a mut Vec<PlayerAmmo>) -> impl
                 OpKind::Create { .. } => op.init.as_deref(),
                 OpKind::Delete => {
                     equipment.remove(&op.index);
+                    if op.entity_type == Some(BIPED) {
+                        own.retain(|_, (slot, _)| Some(*slot) != op.biped_id());
+                    }
                     None
                 }
             };
@@ -119,6 +131,16 @@ pub fn reader<'a>(paths: &'a [PlayerPath], out: &'a mut Vec<PlayerAmmo>) -> impl
                         }
                     }
                     let Some(&who) = owner.get(&slot) else { continue };
+                    let mine = own.entry(who).or_insert((slot, false));
+                    if mine.0 != slot && mine.1 && matches!(op.kind, OpKind::Create { .. }) {
+                        *mine = (slot, false);
+                    }
+                    if mine.0 != slot {
+                        continue;
+                    }
+                    if let Some((dead, _)) = &f.dead {
+                        mine.1 = *dead;
+                    }
                     let o = &mut out[who];
                     for k in 0..4 {
                         let key = (who, k);
@@ -182,5 +204,82 @@ pub fn reader<'a>(paths: &'a [PlayerPath], out: &'a mut Vec<PlayerAmmo>) -> impl
                 _ => {}
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::payload::EntityOp;
+
+    const HAMMER: u32 = 0x841a_c5e5;
+    const RIFLE: u32 = 0x0000_8595;
+
+    /// A biped's entry at `index`, with `weapon` in its first slot when given one.
+    fn entry(index: u32, create: bool, weapon: Option<u32>, dead: bool) -> EntityOp {
+        let mut fields = Fields::default();
+        fields.weapons[0] = weapon.map(|tag| Some((tag, 0)));
+        fields.dead = dead.then_some((true, None));
+        let mut op = if create {
+            let mut op = EntityOp::test(index, 1, OpKind::Create { tag: None });
+            op.init = Some(Box::new(fields));
+            op
+        } else {
+            EntityOp::test(index, 1, OpKind::Update { list: Vec::new(), fields })
+        };
+        op.entity_type = Some(BIPED);
+        op
+    }
+
+    fn gone(index: u32) -> EntityOp {
+        let mut op = EntityOp::test(index, 1, OpKind::Delete);
+        op.entity_type = Some(BIPED);
+        op
+    }
+
+    /// The weapons read for one player of the bipeds at 512 to 514, from each frame's entries.
+    fn weapons(frames: Vec<Vec<EntityOp>>) -> Vec<(i64, u32, Option<u32>)> {
+        let slots = (512..515).filter_map(|i| gone(i).biped_id()).collect();
+        let paths = [PlayerPath {
+            player_index: 0,
+            is_bot: false,
+            team_id: None,
+            positions: Vec::new(),
+            life_slots: Some(slots),
+            life_starts: None,
+        }];
+        let mut out = Vec::new();
+        {
+            let mut read = reader(&paths, &mut out);
+            for (frame, ops) in frames.into_iter().enumerate() {
+                read(frame, &[], &Payload { ops, ..Payload::default() });
+            }
+        }
+        out.remove(0).weapons
+    }
+
+    #[test]
+    fn a_second_body_beside_a_live_one_changes_nothing() {
+        let read = weapons(vec![
+            vec![entry(512, true, Some(HAMMER), false)],
+            vec![entry(513, true, Some(RIFLE), false)],
+            vec![entry(513, false, Some(RIFLE), true)],
+            vec![gone(513)],
+        ]);
+        assert_eq!(read, [(0, 0, Some(HAMMER))]);
+    }
+
+    #[test]
+    fn the_next_life_is_read_though_the_dead_body_lies_there() {
+        let read = weapons(vec![
+            vec![entry(512, true, Some(HAMMER), false)],
+            vec![entry(512, false, None, true)],
+            vec![entry(513, true, Some(RIFLE), false)],
+            // The old body's last word is not the player's any more
+            vec![entry(512, false, Some(HAMMER), false)],
+            vec![gone(512), gone(513)],
+            vec![entry(514, true, Some(HAMMER), false)],
+        ]);
+        assert_eq!(read, [(0, 0, Some(HAMMER)), (2, 0, Some(RIFLE)), (5, 0, Some(HAMMER))]);
     }
 }
