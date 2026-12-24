@@ -9,12 +9,11 @@
 //! Equipment is an object of its own; its energy and recharge go to the
 //! player whose biped it is attached to.
 //!
-//! The game can make a second biped for a player whose own lives on, and delete
-//! it within a second or two: in a Grifball match (build 6.10026.19225.0) 52 of
-//! them, each with the default Assault Rifle in its first slot. What it carries
-//! is not what the player holds, and the player's own biped, unchanged, sends
-//! nothing to correct it: a player is read from one biped at a time, the next
-//! only once that one is dead or deleted.
+//! The game can make a second biped for a player who has one, for seconds or
+//! for a whole round: in 12 of 15 Grifball films, 865 with the default
+//! Assault Rifle in their first slot. What it carries is not what the player
+//! holds, and their own biped, unchanged, sends nothing to correct it. Such a
+//! biped is told by when it was there ([`Log::players`]) and left out.
 
 use crate::components::{Fields, Parent};
 use crate::payload::{OpKind, Payload, BIPED};
@@ -46,6 +45,97 @@ pub struct PlayerAmmo {
     pub held: Vec<(i64, u32)>,
 }
 
+/// A biped that sends nothing for this long is taken to be over: those the game
+/// leaves in place when a round ends can send a word long after.
+const SILENCE: i64 = 300;
+
+/// What one entry said of a player's biped.
+#[derive(Clone, Copy, Debug)]
+enum Said {
+    Ammo(usize, (i32, i32)),
+    Energy(usize, i32),
+    Heat(usize, (i32, u32)),
+    Grenades([u32; 4]),
+    Weapon(usize, Option<u32>),
+    Held(u32),
+    /// The biped's equipment: energy percent and the recharge's ticks left.
+    Equipment(i32, i32),
+}
+
+/// When a biped was there: from its create (else its first word) to its last
+/// word before the first [`SILENCE`].
+#[derive(Debug)]
+struct Span {
+    who: usize,
+    from: i64,
+    to: i64,
+}
+
+/// What the players' bipeds said, in the film's order.
+#[derive(Debug, Default)]
+pub struct Log {
+    said: Vec<(i64, i32, Said)>,
+    spans: HashMap<i32, Span>,
+}
+
+impl Log {
+    fn word(&mut self, slot: i32, who: usize, frame: i64, made: bool) {
+        let span = self.spans.entry(slot).or_insert(Span { who, from: frame, to: frame });
+        if made {
+            (span.from, span.to) = (frame, frame);
+        } else if frame - span.to <= SILENCE {
+            span.to = frame;
+        }
+    }
+
+    /// Whether a biped is beside its player's own: another of theirs was there
+    /// before it and after it.
+    fn beside(&self, slot: i32) -> bool {
+        let Some(it) = self.spans.get(&slot) else { return false };
+        self.spans.values().any(|own| own.who == it.who && own.from < it.from && own.to > it.to)
+    }
+
+    /// Each player's state changes, read from their own bipeds.
+    pub fn players(&self, count: usize) -> Vec<PlayerAmmo> {
+        let mut out = vec![PlayerAmmo::default(); count];
+        let mut last_ammo = HashMap::new();
+        let mut last_energy = HashMap::new();
+        let mut last_heat = HashMap::new();
+        let mut last_grenades = HashMap::new();
+        let mut last_weapon = HashMap::new();
+        let mut last_held = HashMap::new();
+        let beside: HashMap<i32, bool> = self.spans.keys().map(|&slot| (slot, self.beside(slot))).collect();
+        for &(frame, slot, said) in &self.said {
+            if beside[&slot] {
+                continue;
+            }
+            let who = self.spans[&slot].who;
+            let o = &mut out[who];
+            match said {
+                Said::Ammo(k, a) => push_change(&mut last_ammo, (who, k), a, &mut o.ammo, (frame, k as u32, a.0, a.1)),
+                Said::Energy(k, e) => push_change(&mut last_energy, (who, k), e, &mut o.energy, (frame, k as u32, e)),
+                Said::Heat(k, h) => push_change(&mut last_heat, (who, k), h, &mut o.heat, (frame, k as u32, h.0, h.1)),
+                Said::Grenades(g) => push_change(&mut last_grenades, who, g, &mut o.grenades, (frame, g)),
+                Said::Weapon(k, tag) => push_change(&mut last_weapon, (who, k), tag, &mut o.weapons, (frame, k as u32, tag)),
+                Said::Held(h) => push_change(&mut last_held, who, h, &mut o.held, (frame, h)),
+                Said::Equipment(energy, ticks) => {
+                    // The recharge counts down a tick at a time: its start is
+                    // kept, and the steps that follow it are left out.
+                    let last = o.equipment.last().copied();
+                    let counting = last.is_some_and(|(f, e, left)| {
+                        let (spent, frames) = (i64::from(left - ticks), frame - f);
+                        e == energy && ticks > 0 && (frames..=2 * frames + 2).contains(&spent)
+                    });
+                    if !counting && last.map(|x| (x.1, x.2)) != Some((energy, ticks)) {
+                        o.equipment.push((frame, energy, ticks));
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
 /// A biped's weapon state as of its last update.
 #[derive(Clone, Copy, Default)]
 struct Slots {
@@ -75,8 +165,7 @@ fn push_change<K: Eq + std::hash::Hash, V: PartialEq + Copy, T>(
     }
 }
 
-pub fn reader<'a>(paths: &'a [PlayerPath], out: &'a mut Vec<PlayerAmmo>) -> impl FnMut(usize, &[u8], &Payload) + 'a {
-    *out = vec![PlayerAmmo::default(); paths.len()];
+pub fn reader<'a>(paths: &'a [PlayerPath], log: &'a mut Log) -> impl FnMut(usize, &[u8], &Payload) + 'a {
     let owner: HashMap<i32, usize> =
         paths.iter().enumerate().flat_map(|(k, p)| p.life_slots.iter().flatten().map(move |&s| (s, k))).collect();
     let mut bipeds: HashMap<i32, Slots> = HashMap::new();
@@ -85,26 +174,18 @@ pub fn reader<'a>(paths: &'a [PlayerPath], out: &'a mut Vec<PlayerAmmo>) -> impl
     let mut current: HashMap<u32, i32> = HashMap::new();
     // Equipment: its holder's slot, energy and recharge.
     let mut equipment: HashMap<u32, (Option<i32>, i32, i32)> = HashMap::new();
-    let mut last_ammo = HashMap::new();
-    let mut last_energy = HashMap::new();
-    let mut last_heat = HashMap::new();
-    let mut last_grenades = HashMap::new();
-    let mut last_equipment = HashMap::new();
-    let mut last_weapon = HashMap::new();
-    let mut last_held = HashMap::new();
-    // Each player's own biped, and whether it is dead.
-    let mut own: HashMap<usize, (i32, bool)> = HashMap::new();
     move |frame, _, p| {
         let frame = frame as i64;
         for op in &p.ops {
+            let theirs = op.biped_id().filter(|_| op.entity_type == Some(BIPED));
+            if let Some((slot, &who)) = theirs.and_then(|s| Some((s, owner.get(&s)?))) {
+                log.word(slot, who, frame, matches!(op.kind, OpKind::Create { .. }));
+            }
             let fields: Option<&Fields> = match &op.kind {
                 OpKind::Update { fields, .. } => Some(fields),
                 OpKind::Create { .. } => op.init.as_deref(),
                 OpKind::Delete => {
                     equipment.remove(&op.index);
-                    if op.entity_type == Some(BIPED) {
-                        own.retain(|_, (slot, _)| Some(*slot) != op.biped_id());
-                    }
                     None
                 }
             };
@@ -130,42 +211,31 @@ pub fn reader<'a>(paths: &'a [PlayerPath], out: &'a mut Vec<PlayerAmmo>) -> impl
                             s.heat[k] = (percent(h), flags);
                         }
                     }
-                    let Some(&who) = owner.get(&slot) else { continue };
-                    let mine = own.entry(who).or_insert((slot, false));
-                    if mine.0 != slot && mine.1 && matches!(op.kind, OpKind::Create { .. }) {
-                        *mine = (slot, false);
-                    }
-                    if mine.0 != slot {
+                    if !owner.contains_key(&slot) {
                         continue;
                     }
-                    if let Some((dead, _)) = &f.dead {
-                        mine.1 = *dead;
-                    }
-                    let o = &mut out[who];
+                    let mut say = |said| log.said.push((frame, slot, said));
                     for k in 0..4 {
-                        let key = (who, k);
-                        let (a, e, h) = (s.ammo[k], s.energy[k], s.heat[k]);
                         if f.loaded[k].is_some() || f.reserve[k].is_some() {
-                            push_change(&mut last_ammo, key, a, &mut o.ammo, (frame, k as u32, a.0, a.1));
-                            if e >= 0 {
-                                push_change(&mut last_energy, key, e, &mut o.energy, (frame, k as u32, e));
+                            say(Said::Ammo(k, s.ammo[k]));
+                            if s.energy[k] >= 0 {
+                                say(Said::Energy(k, s.energy[k]));
                             }
                         }
                         if f.heat[k].is_some() {
-                            push_change(&mut last_heat, key, h, &mut o.heat, (frame, k as u32, h.0, h.1));
+                            say(Said::Heat(k, s.heat[k]));
                         }
                     }
                     if let Some(g) = f.grenades {
-                        push_change(&mut last_grenades, who, g, &mut o.grenades, (frame, g));
+                        say(Said::Grenades(g));
                     }
                     for (k, w) in f.weapons.iter().enumerate() {
                         let Some(w) = w else { continue };
-                        let tag = w.map(|(tag, _)| tag).filter(|&t| t != UNARMED);
-                        push_change(&mut last_weapon, (who, k), tag, &mut o.weapons, (frame, k as u32, tag));
+                        say(Said::Weapon(k, w.map(|(tag, _)| tag).filter(|&t| t != UNARMED)));
                     }
                     // The desired weapon set's first slot is the slot held.
                     if let Some((Some(h), _)) = f.weapon_slots {
-                        push_change(&mut last_held, who, h, &mut o.held, (frame, h));
+                        say(Said::Held(h));
                     }
                 }
                 Some(EQUIPMENT) => {
@@ -186,19 +256,9 @@ pub fn reader<'a>(paths: &'a [PlayerPath], out: &'a mut Vec<PlayerAmmo>) -> impl
                     if f.energy.is_none() && f.recharge.is_none() {
                         continue;
                     }
-                    let Some(&who) = e.0.and_then(|s| owner.get(&s)) else { continue };
-                    if e.1 < 0 {
-                        continue;
-                    }
-                    // The recharge counts down a tick at a time: its start is
-                    // kept, and the steps that follow it are left out.
-                    let counting = last_equipment.get(&who).is_some_and(|&(f, energy, ticks): &(i64, i32, i32)| {
-                        let (spent, frames) = (i64::from(ticks - e.2), frame - f);
-                        energy == e.1 && e.2 > 0 && (frames..=2 * frames + 2).contains(&spent)
-                    });
-                    if !counting && last_equipment.get(&who).map(|x| (x.1, x.2)) != Some((e.1, e.2)) {
-                        last_equipment.insert(who, (frame, e.1, e.2));
-                        out[who].equipment.push((frame, e.1, e.2));
+                    let Some(slot) = e.0.filter(|s| owner.contains_key(s)) else { continue };
+                    if e.1 >= 0 {
+                        log.said.push((frame, slot, Said::Equipment(e.1, e.2)));
                     }
                 }
                 _ => {}
@@ -214,6 +274,7 @@ mod tests {
 
     const HAMMER: u32 = 0x841a_c5e5;
     const RIFLE: u32 = 0x0000_8595;
+    const SWORD: u32 = 0x4ff3_937e;
 
     /// A biped's entry at `index`, with `weapon` in its first slot when given one.
     fn entry(index: u32, create: bool, weapon: Option<u32>, dead: bool) -> EntityOp {
@@ -248,14 +309,14 @@ mod tests {
             life_slots: Some(slots),
             life_starts: None,
         }];
-        let mut out = Vec::new();
+        let mut log = Log::default();
         {
-            let mut read = reader(&paths, &mut out);
+            let mut read = reader(&paths, &mut log);
             for (frame, ops) in frames.into_iter().enumerate() {
                 read(frame, &[], &Payload { ops, ..Payload::default() });
             }
         }
-        out.remove(0).weapons
+        log.players(1).remove(0).weapons
     }
 
     #[test]
@@ -263,23 +324,43 @@ mod tests {
         let read = weapons(vec![
             vec![entry(512, true, Some(HAMMER), false)],
             vec![entry(513, true, Some(RIFLE), false)],
-            vec![entry(513, false, Some(RIFLE), true)],
             vec![gone(513)],
+            vec![entry(512, false, None, false)],
         ]);
         assert_eq!(read, [(0, 0, Some(HAMMER))]);
     }
 
     #[test]
-    fn the_next_life_is_read_though_the_dead_body_lies_there() {
+    fn a_second_body_beside_a_dead_one_is_not_the_next_life() {
         let read = weapons(vec![
             vec![entry(512, true, Some(HAMMER), false)],
-            vec![entry(512, false, None, true)],
+            vec![entry(512, false, Some(SWORD), true)],
             vec![entry(513, true, Some(RIFLE), false)],
-            // The old body's last word is not the player's any more
-            vec![entry(512, false, Some(HAMMER), false)],
-            vec![gone(512), gone(513)],
-            vec![entry(514, true, Some(HAMMER), false)],
+            vec![gone(513)],
+            // The next life comes as the dead body goes
+            vec![entry(514, true, Some(HAMMER), false), gone(512)],
+            vec![entry(514, false, Some(SWORD), false)],
         ]);
-        assert_eq!(read, [(0, 0, Some(HAMMER)), (2, 0, Some(RIFLE)), (5, 0, Some(HAMMER))]);
+        assert_eq!(read, [(0, 0, Some(HAMMER)), (1, 0, Some(SWORD)), (4, 0, Some(HAMMER)), (5, 0, Some(SWORD))]);
+    }
+
+    #[test]
+    fn a_body_the_last_round_left_there_does_not_hide_the_next_ones() {
+        let mut frames = vec![vec![entry(512, true, Some(HAMMER), false)], vec![entry(513, true, Some(SWORD), false)]];
+        frames.resize_with(400, Vec::new);
+        // A word of it long after
+        frames.push(vec![entry(512, false, None, false)]);
+        assert_eq!(weapons(frames), [(0, 0, Some(HAMMER)), (1, 0, Some(SWORD))]);
+    }
+
+    #[test]
+    fn a_body_is_there_from_its_create_whatever_was_said_of_it_before() {
+        let read = weapons(vec![
+            vec![entry(512, true, Some(HAMMER), false)],
+            vec![entry(513, false, None, false)],
+            vec![gone(512)],
+            vec![entry(513, true, Some(SWORD), false)],
+        ]);
+        assert_eq!(read, [(0, 0, Some(HAMMER)), (3, 0, Some(SWORD))]);
     }
 }
