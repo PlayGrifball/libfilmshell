@@ -1190,9 +1190,10 @@ fn add_recordless_lives(
 }
 
 /// Take the bodies `nobodys` lists out of the slots, before the slots are
-/// matched to players: the matching gives a player whose lives it can't all
-/// place a slot that is free. Returns the samples of those long enough to
-/// be a path.
+/// matched to players.
+///
+/// The matching gives a player whose lives it can't all place a slot that is
+/// free. Returns the samples of those long enough to be a path.
 fn take_nobodys(slots: &mut Slots, nobodys: &HashSet<i32>) -> Vec<Vec<RawSample>> {
     let mut out = Vec::new();
     slots.retain(|slot, frames| {

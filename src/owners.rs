@@ -52,7 +52,9 @@ pub fn owners(controls: &Controls, holders: &crate::holders::Holders) -> HashMap
 }
 
 /// The bodies that are nobody's life: created with no player controlling them,
-/// and never given one. A mode can place such bodies beside the players' own
+/// and never given one.
+///
+/// A mode can place such bodies beside the players' own
 /// (Grifball seats one in each goal for the whole round). None in a film that
 /// names no player for any body: there it says nothing.
 pub fn nobodys(controls: &Controls) -> HashSet<i32> {
