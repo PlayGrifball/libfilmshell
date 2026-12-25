@@ -1189,6 +1189,24 @@ fn add_recordless_lives(
     out
 }
 
+/// Take the bodies `nobodys` lists out of the slots, before the slots are
+/// matched to players: the matching gives a player whose lives it can't all
+/// place a slot that is free. Returns the samples of those long enough to
+/// be a path.
+fn take_nobodys(slots: &mut Slots, nobodys: &HashSet<i32>) -> Vec<Vec<RawSample>> {
+    let mut out = Vec::new();
+    slots.retain(|slot, frames| {
+        if !nobodys.contains(slot) {
+            return true;
+        }
+        if frames.len() >= 3 {
+            out.push(std::mem::take(frames));
+        }
+        false
+    });
+    out
+}
+
 /// One life slot per biped slot, timed by its on-foot records. With
 /// `rides_recorded` (the parent state was read) a life's rides count as its
 /// records: it is alive and seated through them, and a life killed in a
@@ -1379,6 +1397,7 @@ pub fn extract_all_player_positions(
     vehicle_ident: Option<crate::vehicles::Vehicles>,
     attachments: Option<crate::attach::Attachments>,
     owners: &HashMap<i32, crate::owners::Owner>,
+    nobodys: &HashSet<i32>,
 ) -> ExtractionResult {
     let c1_at = crate::levels::c1_at(level);
     let n_players = roster.map(|r| r.len());
@@ -1412,6 +1431,10 @@ pub fn extract_all_player_positions(
         }
         hold_through_stubs(&mut slots, &ex.stubs, &ex.tick_gp);
         let recordless = add_recordless_lives(film, &mut slots, owners, widths, level);
+        // Before the bodies nobody controls are set aside: they are what tells
+        // a mode with AI.
+        let has_ai = has_non_roster_bipeds(slots.len(), roster);
+        let set_aside = take_nobodys(&mut slots, nobodys);
 
         let hl_ticks = film.highlight_ticks();
         let life_players = match roster {
@@ -1443,11 +1466,12 @@ pub fn extract_all_player_positions(
             }
         }
         // Non-roster bipeds (Firefight AI) are nobody's lives.
-        let unassigned: Vec<PlayerPath> = if has_non_roster_bipeds(slots.len(), roster) {
+        let unassigned: Vec<PlayerPath> = if has_ai {
             Vec::new()
         } else {
             unlinked
                 .into_iter()
+                .chain(set_aside)
                 .map(|frames| PlayerPath {
                     player_index: -1,
                     is_bot: is_ai_slot(&frames),
@@ -1504,4 +1528,19 @@ pub fn small_lobby_deaths(
     stitch_small_lobby(&lives, roster, Some(&mut deaths));
     deaths.sort_by_key(|d| d.gp);
     deaths
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_body_nobody_controls_is_not_left_for_a_player() {
+        let track = |n: i64| (0..n).map(|t| RawSample::new(t, t, 0.0, 0.0)).collect::<Vec<_>>();
+        let mut slots = Slots::from_iter([(1, track(9)), (2, track(5)), (3, track(2)), (4, track(7))]);
+        let aside = take_nobodys(&mut slots, &HashSet::from([2, 3, 8]));
+        assert_eq!(slots.keys().copied().collect::<Vec<_>>(), [1, 4]);
+        // The two samples of slot 3 are no path.
+        assert_eq!(aside.iter().map(Vec::len).collect::<Vec<_>>(), [5]);
+    }
 }
