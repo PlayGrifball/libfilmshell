@@ -179,8 +179,8 @@ impl Handle {
 /// Bipeds are indexes 512 to 767 and vehicles 768 to 1023. The id is the one
 /// [`Life::entity`](crate::Life::entity),
 /// [`VehicleTrack::entity`](crate::VehicleTrack::entity) and
-/// [`Sample::vehicle`](crate::Sample::vehicle) use. None for other entities and
-/// generation 0. [`Handle::entity_id`] and [`EntityEntry::entity_id`] also
+/// [`Sample::vehicle`](crate::Sample::vehicle) use. None for other entities.
+/// [`Handle::entity_id`] and [`EntityEntry::entity_id`] also
 /// count the objects created again under them.
 pub fn entity_id(index: u32, generation: u32) -> Option<EntityId> {
     instance_id(index, generation, 0)

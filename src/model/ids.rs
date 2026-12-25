@@ -30,9 +30,9 @@ impl fmt::Display for PlayerId {
     }
 }
 
-/// A biped's or a vehicle's id: `(generation - 1) * 256 + index`, and 768 more
-/// for each time the game had created that index and generation again before
-/// the object.
+/// A biped's or a vehicle's id: `(generation - 1) * 256 + index`, with
+/// generation 0 the fourth, and 1024 more for each time the game had created
+/// that index and generation again before the object.
 ///
 /// The index is counted within the object's kind (a raw entity index less 512
 /// for a biped, less 768 for a vehicle, as the raw layer (`format`) gives

@@ -6,11 +6,11 @@
 //! ```text
 //! [3 class][8 index][2 generation][5 count][count x 6-bit component][5 selector][component data ...]
 //!   class       010 biped (players, bots, PvE AI), 011 vehicle
-//!   generation  counts index wraps (lives 0-255 are generation 01)
+//!   generation  counts index wraps: 01 (lives 0-255), 10, 11, 00, 01 again
 //!   component   strictly increasing indices into the archetype's block of
 //!               the chunk-0 registry (`registry.rs`); the data that follows
 //!               is one block per listed component, in list order
-//! slot_id = (generation - 1) * 256 + index  (+ recreate::SPAN per create of both before)
+//! slot_id = recreate::turn(generation) * 256 + index  (+ recreate::SPAN per create of both before)
 //! ```
 //!
 //! Class and index are the low 11 bits of the entity view's 13-bit entity
@@ -55,9 +55,9 @@ pub enum Kind {
     Stub,
 }
 
-/// `(generation - 1) * 256 + index` from the object handle.
+/// `turn(generation) * 256 + index` from the object handle.
 fn object_id(g: &Shifted<'_>) -> i32 {
-    ((((g.get(1) >> 3) & 3) as i32) - 1) * 256 + ((((g.get(0) & 0x1f) << 3) | (g.get(1) >> 5)) as i32)
+    crate::recreate::turn((g.get(1) >> 3) & 3) * 256 + ((((g.get(0) & 0x1f) << 3) | (g.get(1) >> 5)) as i32)
 }
 
 /// The component list of the update `g` dispatched with `off`.
@@ -135,13 +135,15 @@ fn scan_object_updates(film: &Film) -> Vec<Found> {
                 }
                 let g1 = g.get(1);
                 let generation = ((g1 >> 3) & 3) as usize;
-                if generation == 0 {
+                let is_biped = g0 < 0x60;
+                // No film is known to use up three generations of vehicles.
+                if generation == 0 && !is_biped {
                     continue;
                 }
-                let is_biped = g0 < 0x60;
                 let index = (((g0 & 0x1f) << 3) | (g1 >> 5)) as i32;
-                // Generation g starts only after g - 1 has used its indexes up.
-                if is_biped && generation > 1 && biped_max[generation - 1] < 248 {
+                // Generation g starts only after the one before it has used
+                // its indexes up.
+                if is_biped && generation != 1 && biped_max[(generation + 3) & 3] < 248 {
                     continue;
                 }
                 let count = ((g1 & 7) << 2) | (g.get(2) >> 6);
@@ -372,7 +374,7 @@ pub fn extract_multiplayer_composite(film: &Film, c1_at: i32, c2_start: i32, c2_
     let made = film.recreated.get().filter(|m| m.any());
     let id_at = |kind: Kind, id: i32, frame: i64| {
         let Some(m) = made else { return id };
-        let (generation, index) = ((id / 256 + 1) as u32, (id % 256) as u32);
+        let (generation, index) = (((id / 256 + 1) & 3) as u32, (id % 256) as u32);
         let entity = index + if kind == Kind::Vehicle { 768 } else { 512 };
         id + crate::recreate::SPAN * m.instance(entity, generation, frame) as i32
     };

@@ -809,6 +809,7 @@ pub(crate) fn assemble(chunks: Vec<Vec<u8>>, has_highlights: bool, hints: &Hints
         walk.map(|_| vehicle_ident),
         attachments,
         &owners,
+        &crate::owners::nobodys(&controls),
     );
     let paths = &ex.paths;
 

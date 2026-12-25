@@ -15,28 +15,33 @@ use crate::payload::{EntityOp, OpKind};
 use std::collections::{HashMap, HashSet};
 
 /// How far an id moves for each time its index and generation were created
-/// again: past every id of the three generations.
-pub const SPAN: i32 = 768;
+/// again: past every id of the four generations.
+pub const SPAN: i32 = 4 * 256;
+
+/// Which of the four a generation is, in the order they come: 1, 2, 3, then 0
+/// (a match with more than 768 lives reaches it), then 1 again.
+pub fn turn(generation: u32) -> i32 {
+    (generation as i32 - 1) & 3
+}
 
 /// The bipeds' entity indexes, and the vehicles'.
 const BIPEDS: std::ops::Range<u32> = 512..768;
 const VEHICLES: std::ops::Range<u32> = 768..1024;
 
-/// A biped's id: `(generation - 1) * 256 + index - 512`, [`SPAN`] more for
+/// A biped's id: `turn(generation) * 256 + index - 512`, [`SPAN`] more for
 /// each `instance` (the creates of its index and generation before its own).
 pub fn biped_id(index: u32, generation: u32, instance: u32) -> Option<i32> {
     id(BIPEDS, index, generation, instance)
 }
 
-/// A vehicle's id: `(generation - 1) * 256 + index - 768`, [`SPAN`] more for
+/// A vehicle's id: `turn(generation) * 256 + index - 768`, [`SPAN`] more for
 /// each `instance`, as [`biped_id`].
 pub fn vehicle_id(index: u32, generation: u32, instance: u32) -> Option<i32> {
     id(VEHICLES, index, generation, instance)
 }
 
 fn id(range: std::ops::Range<u32>, index: u32, generation: u32, instance: u32) -> Option<i32> {
-    (range.contains(&index) && generation > 0)
-        .then(|| (generation as i32 - 1) * 256 + (index - range.start) as i32 + SPAN * instance as i32)
+    range.contains(&index).then(|| turn(generation) * 256 + (index - range.start) as i32 + SPAN * instance as i32)
 }
 
 /// The creates of the bipeds' and vehicles' indexes and generations after
@@ -67,7 +72,7 @@ impl Recreated {
     /// by the creates to the end of the frame.
     pub fn stamp(&mut self, frame: i64, ops: &mut [EntityOp], events: &mut [Event]) {
         for op in ops.iter_mut() {
-            if !(BIPEDS.start..VEHICLES.end).contains(&op.index) || op.generation == 0 {
+            if !(BIPEDS.start..VEHICLES.end).contains(&op.index) {
                 continue;
             }
             let key = (op.index, op.generation);
@@ -112,7 +117,8 @@ mod tests {
         assert_eq!(biped_id(513, 1, 2), Some(1 + 2 * SPAN));
         assert_eq!(vehicle_id(770, 2, 1), Some(256 + 2 + SPAN));
         assert_eq!(biped_id(768, 1, 0), None, "a vehicle's index");
-        assert_eq!(biped_id(512, 0, 0), None, "generation 0 names nothing");
+        assert_eq!(biped_id(512, 0, 0), Some(768), "generation 0 comes after 3");
+        assert_eq!(biped_id(512, 1, 1), Some(1024), "and 1 again after 0");
     }
 
     #[test]
