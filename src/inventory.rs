@@ -19,6 +19,7 @@
 //! weapon despawns) or was picked up in a packet the walker didn't read to
 //! that entry.
 
+use crate::components::{Orientation, Velocity};
 use crate::events::Body;
 use crate::payload::{OpKind, Payload};
 use std::collections::HashMap;
@@ -45,7 +46,7 @@ pub struct Pickup {
 /// A weapon object on the ground: created (dropped, or spawned) at `from`,
 /// deleted at `to`, resting at `at` (the position codes of its last update,
 /// at the level's widths).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Ground {
     pub tag: u32,
     pub from: i64,
@@ -55,6 +56,22 @@ pub struct Ground {
     pub at_box: u32,
     /// Deleted in the packet in which a biped picked up the same weapon.
     pub taken: bool,
+    /// Its updates that move it, from its first position on.
+    pub moves: Vec<Move>,
+}
+
+/// Where a weapon object was, and how fast it went, at an update.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Move {
+    pub frame: i64,
+    /// The position codes, and the box they are in; of the update before
+    /// when this one has none.
+    pub at: [u32; 3],
+    pub at_box: u32,
+    /// None when the update has none.
+    pub velocity: Option<Velocity>,
+    /// None when the update has none.
+    pub orientation: Option<Orientation>,
 }
 
 #[derive(Debug, Default)]
@@ -90,13 +107,20 @@ pub fn reader(inv: &mut Inventory) -> impl FnMut(usize, &[u8], &Payload) + '_ {
                     }
                 }
                 (Some(WEAPON), OpKind::Update { fields, .. }) => {
-                    let Some((bx, q)) = fields.position else { continue };
+                    let (velocity, orientation) = (fields.velocity, fields.orientation);
                     if let Some(&g) = live.get(&op.index) {
-                        inv.ground[g].at = q;
-                        inv.ground[g].at_box = bx;
-                    } else if let Some((tag, from)) = pending.remove(&op.index) {
+                        let g = &mut inv.ground[g];
+                        if let Some((bx, q)) = fields.position {
+                            (g.at, g.at_box) = (q, bx);
+                        }
+                        if fields.position.is_some() || velocity.is_some() || orientation.is_some() {
+                            g.moves.push(Move { frame, at: g.at, at_box: g.at_box, velocity, orientation });
+                        }
+                    } else if let (Some((bx, q)), Some(&(tag, from))) = (fields.position, pending.get(&op.index)) {
+                        pending.remove(&op.index);
                         live.insert(op.index, inv.ground.len());
-                        inv.ground.push(Ground { tag, from, to: None, at: q, at_box: bx, taken: false });
+                        let moves = vec![Move { frame, at: q, at_box: bx, velocity, orientation }];
+                        inv.ground.push(Ground { tag, from, to: None, at: q, at_box: bx, taken: false, moves });
                     }
                 }
                 (Some(WEAPON), OpKind::Delete) => {

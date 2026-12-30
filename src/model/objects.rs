@@ -267,8 +267,8 @@ impl WorldObject {
 }
 
 /// A weapon lying on the ground after it was dropped or spawned, where it
-/// came to rest.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// came to rest, and how it got there.
+#[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub struct GroundWeapon {
@@ -284,6 +284,30 @@ pub struct GroundWeapon {
     pub removed: Option<Tick>,
     /// Whether a player picked it up, rather than the game removing it.
     pub taken: bool,
+    /// How it moved: thrown, falling, bouncing, or pushed after it lay. The
+    /// game sends a weapon's place and speed each tick it moves and nothing
+    /// while it lies still.
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Vec::is_empty"))]
+    pub motion: Vec<Motion>,
+}
+
+/// Where a weapon on the ground was at a tick, and how it went.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub struct Motion {
+    /// When.
+    pub tick: Tick,
+    /// Where, its height too where the level's box gives it.
+    pub position: Position,
+    /// World units a second along world x, y and z (up); None when the
+    /// update has none.
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+    pub velocity: Option<[f64; 3]>,
+    /// How it was turned: its forward and its up axis as unit vectors along
+    /// world x, y and z; None when the update has none.
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+    pub turned: Option<[[f64; 3]; 2]>,
 }
 
 impl GroundWeapon {

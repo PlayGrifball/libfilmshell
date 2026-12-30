@@ -69,6 +69,9 @@ packets and the model as JSON.
   The rest of the map at a tick: `vehicles_at` (a parked vehicle stays where it stopped until the
   game deletes it, `VehicleTrack::removed`), `grenades_at`, `projectiles_at`, `ground_weapons_at`
   and `world_objects_at`; `Zone::state_at` and `HillScore::points_at`.
+- A weapon on the ground has its motion (`GroundWeapon::motion`): where it was, how fast it went and how
+  it was turned at each update from its drop until it lies still, a thrown ball's flight, bounces and
+  roll among them. `GroundWeapon` is no longer `Copy`.
 - `Film::match_start`: the tick the match clock first ran, 16 s to 2 minutes into the film on the
   test films; `Film::match_tick` and `Film::match_seconds` convert between seconds into the match
   and ticks, and `Tick + Duration` moves a tick. `Scoreboard::clock_at` is the clock the game shows

@@ -720,6 +720,16 @@ pub enum Orientation {
 }
 
 impl Orientation {
+    /// The up unit vector, engine axes. None for a delta.
+    pub fn up(&self) -> Option<[f64; 3]> {
+        match *self {
+            Orientation::Raw(_, up) => Some(up),
+            Orientation::Code19(up, _) => Some(up.map_or([0.0, 0.0, 1.0], direction)),
+            Orientation::Code30(up, _) => Some(up.map_or([0.0, 0.0, 1.0], direction30)),
+            Orientation::Delta => None,
+        }
+    }
+
     /// The forward unit vector, engine axes, as the game builds it
     /// (`1406d8678`): a reference perpendicular to up (`up x +x` when up is
     /// nearer +y than +x, else `+y x up`) turned about up by the angle. An
@@ -786,7 +796,7 @@ pub struct Fields {
     /// N-bit codes; absolute positions only.
     pub position: Option<(u32, [u32; 3])>,
     pub velocity: Option<Velocity>,
-    /// The dynamic-precision orientation block (vehicles').
+    /// The orientation block: vehicles' (of dynamic precision) and items'.
     pub orientation: Option<Orientation>,
     /// Body vitality, -1 to 1 (health fraction; 0 or less is dead).
     pub health: Option<f64>,
@@ -1530,12 +1540,10 @@ impl Reader<'_> {
                     self::Velocity { speed: speed(self.bits(10)), direction }
                 });
             }
-            // [default:1] (else a 19-bit forward) and an 8-bit roll.
+            // [default:1] (else a 19-bit up) and an 8-bit angle about it.
             ForwardAndUp => {
-                if !self.flag() {
-                    self.skip(19);
-                }
-                self.skip(8);
+                let up = (!self.flag()).then(|| self.bits(19));
+                f.orientation = Some(Orientation::Code19(up, self.bits(8)));
             }
             AngularVelocity => self.vector(8),
             // Items, equipment and rigid bodies (classes 4-7).
@@ -1565,7 +1573,14 @@ impl Reader<'_> {
                 }
                 self.skip(2);
             }
-            ObjectVelocity => self.vector(10),
+            ObjectVelocity => {
+                f.velocity = Some(if self.flag() {
+                    self::Velocity { speed: 0.0, direction: None }
+                } else {
+                    let direction = Some(self.bits(19));
+                    self::Velocity { speed: speed(self.bits(10)), direction }
+                });
+            }
             ItemAtRest | EquipmentDeployed | EquipmentInfiniteUses => self.skip(1),
             // `[none:1]`, else a 5-bit player index.
             ItemIgnorePlayer => {
