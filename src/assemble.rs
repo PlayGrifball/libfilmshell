@@ -1180,7 +1180,25 @@ pub(crate) fn assemble(chunks: Vec<Vec<u8>>, has_highlights: bool, hints: &Hints
         for g in &inv.ground {
             let Some((x, y)) = place(g.at_box, g.at, w, c, level) else { continue };
             let to = g.to.map(tick);
+            let motion = g
+                .moves
+                .iter()
+                .filter_map(|m| {
+                    let (x, y) = place(m.at_box, m.at, w, c, level)?;
+                    let z = level.and_then(|b| b.world_z(m.at_box, m.at[2]));
+                    let velocity = m.velocity.map(|v| {
+                        // Engine (x, y, z) is world (-10 y, 10 x, 10 z).
+                        let [ex, ey, ez] = v.direction.map_or([0.0; 3], components::direction);
+                        [-10.0 * v.speed * ey, 10.0 * v.speed * ex, 10.0 * v.speed * ez]
+                    });
+                    let world = |[ex, ey, ez]: [f64; 3]| [-ey, ex, ez];
+                    let turned = m.orientation.and_then(|o| Some([world(o.forward()?), world(o.up()?)]));
+                    Some(Motion {
+                        turned, tick: tick(m.frame), position: Position { x, y, z }, velocity })
+                })
+                .collect();
             ground.push(GroundWeapon {
+                motion,
                 tag: TagId(g.tag),
                 position: Position::new(x, y),
                 from: tick(g.from),

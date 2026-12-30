@@ -16,7 +16,7 @@ pub use header::Header;
 pub use ids::{EntityId, Guid, PlayerId, PlayerMask, Position, TeamId, Xuid};
 pub use life::{CoordinateSource, Coordinates, Encoding, Life, Sample, SpawnFit};
 pub use objects::{
-    GrenadeFlight, GroundWeapon, Heading, HillPoints, HillScore, PathPoint, ProjectileFlight, Ride, RideIndex,
+    GrenadeFlight, GroundWeapon, Heading, HillPoints, HillScore, Motion, PathPoint, ProjectileFlight, Ride, RideIndex,
     VehicleHealth, VehicleIndex, VehicleTrack, WorldObject, Zone, ZoneArea, ZoneIndex, ZoneShape, ZoneState,
 };
 pub use player::{Player, PlayerKind, TeamChange};
